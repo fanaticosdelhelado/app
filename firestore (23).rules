@@ -1,0 +1,114 @@
+rules_version = '2';
+
+// Borrador de reglas para la app "Fanáticos del Helado".
+// Colecciones: users (+ siguiendo, pasaporte), heladerias, propuestas,
+// resenas, posts (+ likes), ofertas.
+// Para ser admin: asignar el custom claim { admin: true } con Firebase Admin SDK.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
+    function isAdmin() { return signedIn() && request.auth.token.admin == true; }
+    function onlyKeys(keys) { return request.resource.data.keys().hasOnly(keys); }
+    function txt(field, min, max) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].size() >= min
+        && request.resource.data[field].size() <= max;
+    }
+
+    // Perfiles públicos
+    match /users/{uid} {
+      allow read: if true;
+      allow create: if isOwner(uid)
+        && onlyKeys(['handle', 'ciudad', 'provincia', 'createdAt'])
+        && txt('handle', 3, 24) && txt('ciudad', 2, 40) && txt('provincia', 2, 40)
+        && request.resource.data.createdAt == request.time;
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['handle', 'ciudad', 'provincia'])
+        && txt('handle', 3, 24) && txt('ciudad', 2, 40) && txt('provincia', 2, 40);
+      allow delete: if isOwner(uid) || isAdmin();
+
+      // A quién sigo: solo lo ve y lo edita el dueño
+      match /siguiendo/{otro} {
+        allow read: if isOwner(uid);
+        allow create: if isOwner(uid) && otro != uid && onlyKeys(['createdAt']);
+        allow delete: if isOwner(uid);
+        allow update: if false;
+      }
+
+      // Pasaporte: lo ve cualquiera, solo lo escribe el dueño
+      // (para evitar trampas conviene calcularlo con una Cloud Function)
+      match /pasaporte/{doc} {
+        allow read: if true;
+        allow write: if isOwner(uid);
+      }
+    }
+
+    // Heladerías: catálogo administrado
+    match /heladerias/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // Sugerencias de heladerías nuevas: las revisa un admin
+    match /propuestas/{id} {
+      allow read: if isAdmin();
+      allow create: if signedIn()
+        && onlyKeys(['uid', 'nombre', 'ciudad', 'provincia', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && txt('nombre', 2, 80) && txt('ciudad', 2, 40) && txt('provincia', 2, 40)
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if isAdmin();
+    }
+
+    // Reseñas de gustos
+    match /resenas/{id} {
+      function validaResena() {
+        let d = request.resource.data;
+        return d.gusto is string && d.gusto.size() >= 2 && d.gusto.size() <= 60
+          && d.comentario is string && d.comentario.size() <= 500
+          && d.puntaje is number && d.puntaje >= 1 && d.puntaje <= 5;
+      }
+      allow read: if true;
+      allow create: if signedIn()
+        && onlyKeys(['uid', 'heladeriaId', 'gusto', 'puntaje', 'comentario', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.heladeriaId is string
+        && request.resource.data.createdAt == request.time
+        && validaResena();
+      allow update: if isOwner(resource.data.uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['gusto', 'puntaje', 'comentario'])
+        && validaResena();
+      allow delete: if isOwner(resource.data.uid) || isAdmin();
+    }
+
+    // Muro de la comunidad
+    match /posts/{id} {
+      allow read: if true;
+      allow create: if signedIn()
+        && onlyKeys(['uid', 'texto', 'provincia', 'createdAt'])
+        && request.resource.data.uid == request.auth.uid
+        && txt('texto', 1, 500) && txt('provincia', 2, 40)
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isOwner(resource.data.uid) || isAdmin();
+
+      // Un like por usuario: el id del documento es el uid
+      match /likes/{uid} {
+        allow read: if true;
+        allow create: if isOwner(uid) && onlyKeys(['createdAt'])
+          && request.resource.data.createdAt == request.time;
+        allow delete: if isOwner(uid);
+        allow update: if false;
+      }
+    }
+
+    // Ofertas relámpago: las cargan los admins
+    match /ofertas/{id} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+  }
+}
